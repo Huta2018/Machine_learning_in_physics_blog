@@ -1,0 +1,244 @@
+---
+title: "Adding Elemental Information to Crystal Graph Features"
+description: "I went back to the same 1,000 crystals to see how much the chemical formula could tell me about formation energy."
+author: "Huta Raj Banjade"
+date: 2026-12-17
+categories: [materials, graphs, interpretability, PyTorch]
+image: ../assets/graph_mp-1103373.png
+---
+
+> How much better can we predict formation energy if we tell the model which elements are in the crystal?
+
+In my [previous post](https://huta2018.github.io/Machine_learning_in_physics_blog/posts/01_graph_features_in_materials.html), I explored how much information we could extract from crystal graph topology alone to predict formation energy.
+
+Let's take another look at the graph of KSn₂ that I used in my previous experiment.
+
+![Graph connectivity for mp-1103373 (KSn₂)](../assets/graph_mp-1103373.png){width=340px}
+
+If you look closely at this graph, you can count four potassium atoms and eight tin atoms just by reading the labels. However, the model I trained in my previous experiment never saw these labels.
+
+All the model knew about this crystal came from six graph features.
+
+- Number of nodes
+- Number of edges
+- Average degree
+- Standard deviation of degree
+- Average clustering coefficient
+- Graph density
+
+For this experiment, I decided to keep the same 1,000 crystal structures from the Materials Project dataset and the same six graph features. This time, I also wanted to include chemical information.
+
+## Adding elemental information
+
+I started with two simple questions.
+
+- Which elements are present in a material?
+- What fraction of the atoms does each element account for?
+
+For example, consider KSn₂ again.
+
+| Element | Presence | Atomic fraction |
+|:---|---:|---:|
+| Potassium (K) | 1 | 0.3333 |
+| Tin (Sn) | 1 | 0.6667 |
+
+Although my dataset contained only 85 different elements, I reserved columns for all 118 elements so that I could reuse the same code when working with a larger dataset.
+
+This gave me 118 elemental presence features and 118 atomic fraction features.
+
+## Extracting elemental properties
+
+I also used Pymatgen to extract five properties of each element.
+
+- Atomic number
+- Atomic mass
+- Electronegativity
+- Atomic radius
+- First ionization energy
+
+For example, potassium has an atomic number of 19 and tin has an atomic number of 50.
+
+For KSn₂, the composition-weighted average atomic number can be calculated as
+
+$$
+\bar{Z} = \frac{1 \times 19 + 2 \times 50}{3} = 39.67
+$$
+
+I repeated this calculation for the remaining elemental properties.
+
+For each property, I calculated five statistical descriptors.
+
+- Weighted mean
+- Weighted standard deviation
+- Minimum
+- Maximum
+- Data coverage
+
+Interestingly, two compounds in my dataset contained xenon, whose atomic radius was missing from the property table I used. I retained both compounds and handled the missing values using medians calculated from the training data.
+
+Altogether, I obtained 25 additional features.
+
+## Final feature representation
+
+| Feature type | Number of features |
+|:---|---:|
+| Graph topology | 6 |
+| Elemental presence | 118 |
+| Atomic fractions | 118 |
+| Elemental properties | 25 |
+| **Total** | **267** |
+
+## Training a simple neural network using PyTorch
+
+In my previous experiment, I trained several regression models, including a Random Forest regressor.
+
+This time, I wanted to experiment with a simple artificial neural network using PyTorch. I also repeated the graph-only experiment using the same neural network architecture to make the comparison fair.
+
+I trained three different models.
+
+- Model 1 using graph features alone
+- Model 2 using chemical features alone
+- Model 3 using both graph and chemical features
+
+All three models were trained using the same 900 crystal structures and evaluated on the same 100 test structures.
+
+The neural network architecture was kept simple.
+
+```python
+import torch
+import torch.nn as nn
+
+class EnergyMLP(nn.Module):
+
+    def __init__(self, input_dim):
+        super().__init__()
+
+        self.layers = nn.Sequential(
+            nn.Linear(input_dim, 64),
+            nn.SiLU(),
+            nn.Dropout(0.1),
+
+            nn.Linear(64, 32),
+            nn.SiLU(),
+
+            nn.Linear(32, 1)
+        )
+
+    def forward(self, x):
+        return self.layers(x).squeeze(-1)
+```
+
+The input dimension was changed depending on the feature representation.
+
+```python
+# Graph features only
+model_graph = EnergyMLP(6)
+
+# Chemical features only
+model_chemistry = EnergyMLP(261)
+
+# Graph and chemical features
+model_combined = EnergyMLP(267)
+```
+
+I standardized the input features using statistics calculated from the training set.
+
+The remaining training parameters were kept the same for all three experiments.
+
+| Parameter | Value |
+|:---|---:|
+| Hidden layers | 64, 32 |
+| Activation function | SiLU |
+| Optimizer | AdamW |
+| Learning rate | 0.002 |
+| Dropout | 0.1 |
+| Batch size | 64 |
+| Epochs | 100 |
+| Loss function | Smooth L1 |
+| Random seed | 42 |
+
+## Results
+
+The following table summarizes the performance of the three models in predicting formation energy per atom.
+
+| Model | MAE (eV/atom) | R² |
+|:---|---:|---:|
+| Graph only | 0.6918 | 0.2488 |
+| Chemistry only | 0.2674 | **0.8580** |
+| Graph + chemistry | **0.2636** | 0.8570 |
+
+![Predicted versus reference formation energies for the three PyTorch models.](../assets/02_formation_energy_parity.png){width=100%}
+
+## Simple interpretation
+
+Adding chemical information to the original graph features reduced the mean absolute error from 0.6918 to 0.2636 eV/atom, an improvement of approximately **61.9%**.
+
+I was expecting the prediction accuracy to improve after adding chemical information. What caught my attention was how close the results of the second and third models were.
+
+The model trained using chemical information alone achieved an MAE of 0.2674 eV/atom. Adding all six graph features further reduced the error by only 0.0038 eV/atom.
+
+The R² value actually decreased slightly from 0.8580 to 0.8570.
+
+This made me wonder whether the graph features were contributing much additional information to the prediction.
+
+## Does that mean crystal structure is not important?
+
+I went back to my dataset and found two materials with exactly the same chemical formula, FeSO₇.
+
+| Material ID | Formation energy (eV/atom) |
+|:---|---:|
+| mp-1205209 | −0.824 |
+| mp-1105916 | −0.938 |
+
+All 261 composition-based features are identical for these two materials.
+
+A model trained using only these features would give both materials the same prediction, even though their reported formation energies are different.
+
+This is where things get interesting.
+
+When we represent a crystal structure using only six global graph descriptors, we leave out many details of the local atomic environment.
+
+For example, going back to KSn₂, I can tell the model that a tin atom has eight neighbors. I still haven't told it how many of those neighbors are potassium atoms, how far apart they are or how they are arranged around the central atom.
+
+These are some of the structural details I would like to explore further.
+
+## Conclusion
+
+Chemical information contributes substantially to the prediction of formation energy in this small experiment.
+
+Although combining graph and chemical features resulted in the lowest MAE, the improvement over chemical features alone was marginal. Given the limited dataset and a single train-test split, further investigation is needed before drawing broader conclusions.
+
+This leaves me with another interesting question.
+
+**How much additional information can we extract from interatomic distances, bond angles and local atomic environments, particularly for materials with identical chemical compositions?**
+
+That's what I would like to explore in my next experiment. Stay tuned!
+
+<!-- activation-note-v1 -->
+::: {.callout-note title="Why I used SiLU in the hidden layers"}
+
+What would happen if I removed both `nn.SiLU()` lines? At prediction time, dropout is off, so the three linear layers would reduce to a single weighted sum plus a bias. With SiLU, the network can learn that the same change in average degree might affect the prediction differently for an oxide and a sulfide.
+
+Let $x$ be the value a hidden neuron computes before applying its activation.
+
+**ReLU (Rectified Linear Unit)** keeps positive values and sets negative values to zero.
+
+$$
+\operatorname{ReLU}(x) = \max(0,x)
+$$
+
+**SiLU (Sigmoid Linear Unit)** multiplies each value by its sigmoid.
+
+$$
+\operatorname{SiLU}(x) = x\,\sigma(x) = \frac{x}{1+e^{-x}}
+$$
+
+![At a hidden-layer input of −1, ReLU returns 0 and SiLU returns about −0.269.](../assets/02_silu_vs_relu.png){fig-alt="ReLU is flat below zero. SiLU dips below zero and rises smoothly through the origin."}
+
+I chose SiLU because its slope changes smoothly through zero. For inputs just below zero, SiLU still lets a gradient pass through during training, while ReLU has zero slope. I left the final layer linear so the model can predict both positive and negative formation energies.
+
+Could SiLU help the chemistry-only model tell the two FeSO₇ crystals apart? **No.** Both crystals have the same 261 inputs, so they produce the same prediction.
+
+I used SiLU in all three models. To find out whether it lowers the error compared with ReLU, I would need to repeat the experiment with only the activation changed.
+
+:::
